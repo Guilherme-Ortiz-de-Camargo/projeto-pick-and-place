@@ -1,20 +1,58 @@
 [
   {
-    "date": "2026-10-13",
-    "timestamp": "2026-10-13T19:30:17-03:00",
+    "date": "2026-11-07",
+    "timestamp": "2026-11-07T13:15:03-03:00",
     "temperature": 42.49,
-    "vibration": 1.628
+    "vibration": 1.628,
+    "reason": "temperatura_e_vibracao"
   },
   {
-    "date": "2026-10-13",
-    "timestamp": "2026-10-13T19:32:17-03:00",
+    "date": "2026-11-07",
+    "timestamp": "2026-11-07T13:16:29-03:00",
+    "temperature": 29.22,
+    "vibration": 1.22,
+    "reason": "vibracao"
+  },
+  {
+    "date": "2026-11-07",
+    "timestamp": "2026-11-07T13:17:03-03:00",
     "temperature": 43.47,
-    "vibration": 1.562
+    "vibration": 1.562,
+    "reason": "temperatura_e_vibracao"
   },
   {
-    "date": "2026-10-13",
-    "timestamp": "2026-10-13T19:34:17-03:00",
+    "date": "2026-11-07",
+    "timestamp": "2026-11-07T13:17:22-03:00",
+    "temperature": 31.24,
+    "vibration": 1.482,
+    "reason": "vibracao"
+  },
+  {
+    "date": "2026-11-07",
+    "timestamp": "2026-11-07T13:18:15-03:00",
+    "temperature": 28.16,
+    "vibration": 1.205,
+    "reason": "vibracao"
+  },
+  {
+    "date": "2026-11-07",
+    "timestamp": "2026-11-07T13:19:03-03:00",
     "temperature": 43.18,
-    "vibration": 1.395
+    "vibration": 1.395,
+    "reason": "temperatura_e_vibracao"
+  },
+  {
+    "date": "2026-11-07",
+    "timestamp": "2026-11-07T13:20:54-03:00",
+    "temperature": 31.28,
+    "vibration": 1.25,
+    "reason": "vibracao"
+  },
+  {
+    "date": "2026-11-07",
+    "timestamp": "2026-11-07T13:21:03-03:00",
+    "temperature": 41.44,
+    "vibration": 1.652,
+    "reason": "temperatura_e_vibracao"
   }
 ]

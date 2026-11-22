@@ -1,13 +1,20 @@
-const dataUrl = './data/sensor_data.json';
+import { requireDashboardRole } from "./auth.js";
+import {
+  startAlertCountPolling,
+  updateSystemStatus
+} from './header-indicators.js';
+
+await requireDashboardRole("production");
+
 const liveSampleUrl = './api/sensors/sample';
+const minuteSamplesUrl = './api/sensors/minute-samples';
+const machineFilter = document.getElementById('machineFilter');
 const maxChartSamples = 60;
+const maxMinuteChartSamples = 10;
+const chartRefreshInterval = 10000;
 
 const formatNumber = (value, decimals = 2) =>
   new Intl.NumberFormat('pt-BR', { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(value);
-
-const average = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
-
-const rms = (values) => Math.sqrt(values.reduce((sum, value) => sum + value * value, 0) / values.length);
 
 function applyTheme(theme) {
   const isLight = theme === 'light';
@@ -60,8 +67,8 @@ const buildChartConfig = (type, labels, values, label, color, fill = false) => (
       borderColor: color,
       backgroundColor: fill ? `${color}33` : 'transparent',
       borderWidth: 2.5,
-      pointRadius: 0,
-      pointHoverRadius: 2,
+      pointRadius: 3,
+      pointHoverRadius: 5,
       fill,
       tension: 0.25,
       borderJoinStyle: 'round',
@@ -85,7 +92,7 @@ const buildChartConfig = (type, labels, values, label, color, fill = false) => (
     scales: {
       x: {
         ticks: {
-          maxTicksLimit: 8,
+          maxTicksLimit: 10,
           color: '#9aafc8',
           autoSkip: true,
           maxRotation: 0,
@@ -101,19 +108,106 @@ const buildChartConfig = (type, labels, values, label, color, fill = false) => (
   },
 });
 
-function updateKpis(temperatureValues, vibrationValues) {
-  if (!temperatureValues.length || !vibrationValues.length) return;
-  const tempAverage = average(temperatureValues);
-  const vibrationAverage = rms(vibrationValues);
-  const latestTemperature = temperatureValues[temperatureValues.length - 1];
-  const latestVibration = vibrationValues[vibrationValues.length - 1];
-  const isAnomaly =
-    latestTemperature > temperatureThreshold ||
-    latestVibration > vibrationThreshold;
+function formatSampleTimestamp(timestamp) {
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return 'Data indisponível';
 
-  document.getElementById('tempAvg').textContent = `${formatNumber(tempAverage, 1)} °C`;
-  document.getElementById('vibrationRms').textContent = `${formatNumber(vibrationAverage, 2)} g`;
-  document.getElementById('healthIndex').textContent = isAnomaly ? '1 — Anomalia' : '0 — Normal';
+  return date.toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+  });
+}
+
+function updateKpis(timestamps, temperatureValues, vibrationValues) {
+  const sampleCount = Math.min(
+    timestamps.length,
+    temperatureValues.length,
+    vibrationValues.length
+  );
+  if (!sampleCount) return;
+
+  const validSamples = Array.from({ length: sampleCount }, (_, index) => ({
+    timestamp: timestamps[index],
+    temperature: Number(temperatureValues[index]),
+    vibration: Number(vibrationValues[index])
+  })).filter((sample) =>
+    Number.isFinite(sample.temperature) && Number.isFinite(sample.vibration)
+  );
+
+  if (!validSamples.length) return;
+
+  const temperatureMin = Math.min(...validSamples.map((sample) => sample.temperature));
+  const temperatureMax = Math.max(...validSamples.map((sample) => sample.temperature));
+  const vibrationMin = Math.min(...validSamples.map((sample) => sample.vibration));
+  const vibrationMax = Math.max(...validSamples.map((sample) => sample.vibration));
+  const temperatureMinSample = validSamples.find((sample) => sample.temperature === temperatureMin);
+  const temperatureMaxSample = validSamples.find((sample) => sample.temperature === temperatureMax);
+  const vibrationMinSample = validSamples.find((sample) => sample.vibration === vibrationMin);
+  const vibrationMaxSample = validSamples.find((sample) => sample.vibration === vibrationMax);
+
+  document.querySelector('#temperatureMin .kpi-range-number').textContent = formatNumber(temperatureMin, 1);
+  document.querySelector('#temperatureMax .kpi-range-number').textContent = formatNumber(temperatureMax, 1);
+  document.querySelector('#vibrationMin .kpi-range-number').textContent = formatNumber(vibrationMin, 2);
+  document.querySelector('#vibrationMax .kpi-range-number').textContent = formatNumber(vibrationMax, 2);
+  document.getElementById('temperatureMinTime').textContent = formatSampleTimestamp(temperatureMinSample.timestamp);
+  document.getElementById('temperatureMaxTime').textContent = formatSampleTimestamp(temperatureMaxSample.timestamp);
+  document.getElementById('vibrationMinTime').textContent = formatSampleTimestamp(vibrationMinSample.timestamp);
+  document.getElementById('vibrationMaxTime').textContent = formatSampleTimestamp(vibrationMaxSample.timestamp);
+}
+
+function aggregateMinuteReadings(timestamps, temperatureValues, vibrationValues) {
+  const minuteBuckets = new Map();
+  const sampleCount = Math.min(
+    timestamps.length,
+    temperatureValues.length,
+    vibrationValues.length
+  );
+
+  for (let index = 0; index < sampleCount; index += 1) {
+    const timestamp = new Date(timestamps[index]);
+    const temperature = Number(temperatureValues[index]);
+    const vibration = Number(vibrationValues[index]);
+
+    if (
+      Number.isNaN(timestamp.getTime()) ||
+      !Number.isFinite(temperature) ||
+      !Number.isFinite(vibration)
+    ) {
+      continue;
+    }
+
+    const minuteTimestamp = Math.floor(timestamp.getTime() / 60000) * 60000;
+    const bucket = minuteBuckets.get(minuteTimestamp) || {
+      temperatureTotal: 0,
+      vibrationTotal: 0,
+      count: 0
+    };
+
+    bucket.temperatureTotal += temperature;
+    bucket.vibrationTotal += vibration;
+    bucket.count += 1;
+    minuteBuckets.set(minuteTimestamp, bucket);
+  }
+
+  return [...minuteBuckets.entries()]
+    .sort(([firstTimestamp], [secondTimestamp]) => firstTimestamp - secondTimestamp)
+    .slice(-maxMinuteChartSamples)
+    .reduce((minuteData, [timestamp, bucket]) => {
+      minuteData.labels.push(
+        new Date(timestamp).toLocaleTimeString('pt-BR', {
+          hour: '2-digit',
+          minute: '2-digit'
+        })
+      );
+      minuteData.temperatures.push(bucket.temperatureTotal / bucket.count);
+      minuteData.vibrations.push(bucket.vibrationTotal / bucket.count);
+      return minuteData;
+    }, { labels: [], temperatures: [], vibrations: [] });
 }
 
 function updateSummary(sampleCount) {
@@ -133,74 +227,12 @@ let vibChart;
 let temperatureValues = [];
 let vibrationValues = [];
 let sampleCount = 0;
-let temperatureThreshold = 38;
-let vibrationThreshold = 1.2;
-let connected = true;
-let lastProcessedSequence = -1;
-let conditionActive = false;
-let alertPending = false;
-let latestAlert;
+let livePollTimeout;
+let minutePollTimeout;
 
-function renderSystemStatus() {
-  const status = document.getElementById('systemStatus');
-  const statusText = document.getElementById('statusText');
-  if (!status || !statusText) return;
-
-  status.classList.toggle('offline', !connected);
-  status.classList.toggle('alert', connected && (conditionActive || alertPending));
-
-  if (!connected) {
-    statusText.textContent = 'Sem conexão com os sensores';
-  } else if (conditionActive) {
-    statusText.textContent = 'Alerta detectado';
-  } else if (alertPending) {
-    statusText.textContent = 'Alerta aguardando reconhecimento';
-  } else {
-    statusText.textContent = 'Sistema ativo';
-  }
-}
-
-function renderAlert() {
-  const alert = document.getElementById('sensorAlert');
-  const title = document.getElementById('alertTitle');
-  const message = document.getElementById('alertMessage');
-  const acknowledgeButton = document.getElementById('acknowledgeAlert');
-  if (!alert || !title || !message || !acknowledgeButton) return;
-
-  if (alertPending && !alert.open) alert.showModal();
-  acknowledgeButton.disabled = false;
-  if (alertPending && latestAlert) {
-    title.textContent = conditionActive ? 'Alerta: limite de sensor ultrapassado' : 'Alerta registrado';
-    const time = new Date(latestAlert.timestamp).toLocaleTimeString('pt-BR');
-    const resolution = conditionActive ? '' : ' Condição normalizada.';
-    message.textContent =
-      `Temp. ${formatNumber(latestAlert.temperature, 1)} °C (limite ${formatNumber(temperatureThreshold, 1)} °C); ` +
-      `vib. ${formatNumber(latestAlert.vibration, 2)} g (limite ${formatNumber(vibrationThreshold, 2)} g), ${time}.${resolution}`;
-  }
-}
-
-function updateAlert(sample) {
-  const exceedsThreshold =
-    sample.temperature > temperatureThreshold ||
-    sample.vibration > vibrationThreshold;
-
-  if (exceedsThreshold) {
-    if (!conditionActive) {
-      alertPending = true;
-      latestAlert = { ...sample };
-    } else if (latestAlert) {
-      latestAlert.temperature = Math.max(latestAlert.temperature, sample.temperature);
-      latestAlert.vibration = Math.max(latestAlert.vibration, sample.vibration);
-      latestAlert.timestamp = sample.timestamp;
-    }
-  }
-  conditionActive = exceedsThreshold;
-  renderAlert();
-  renderSystemStatus();
-}
-
-function updateLiveWindow(samples, totalSamples, incidentsToday) {
+function updateLiveWindow(samples, totalSamples, machineStopsToday) {
   const recentSamples = samples.slice(-maxChartSamples);
+  const timestamps = recentSamples.map((sample) => sample.timestamp);
   const labels = recentSamples.map((sample) => new Date(sample.timestamp).toLocaleTimeString('pt-BR'));
   temperatureValues = recentSamples.map((sample) => sample.temperature);
   vibrationValues = recentSamples.map((sample) => sample.vibration);
@@ -210,40 +242,35 @@ function updateLiveWindow(samples, totalSamples, incidentsToday) {
   vibChart.data.labels = labels;
   vibChart.data.datasets[0].data = vibrationValues;
 
-  for (const sample of samples) {
-    if (sample.sequence > lastProcessedSequence) {
-      updateAlert(sample);
-      lastProcessedSequence = sample.sequence;
-    }
-  }
-
-  const latestSample = recentSamples[recentSamples.length - 1];
-  temperatureThreshold = latestSample.temperature_threshold;
-  vibrationThreshold = latestSample.vibration_threshold;
   sampleCount = totalSamples;
-  document.getElementById('incidentCountToday').textContent = Number.isInteger(incidentsToday)
-    ? incidentsToday.toLocaleString('pt-BR')
+  document.getElementById('machineStopsToday').textContent = Number.isInteger(machineStopsToday)
+    ? machineStopsToday.toLocaleString('pt-BR')
     : '--';
-  document.getElementById('incidentCountHelp').textContent = Number.isInteger(incidentsToday)
-    ? 'Ocorrências registradas'
+  document.getElementById('machineStopsHelp').textContent = Number.isInteger(machineStopsToday)
+    ? 'Ocorrências combinadas: temperatura + vibração'
     : 'Reinicie o servidor para ativar';
   updateSummary(sampleCount);
-  updateKpis(temperatureValues, vibrationValues);
+  updateKpis(timestamps, temperatureValues, vibrationValues);
   tempChart.update('none');
   vibChart.update('none');
 }
 
 async function pollLiveSample() {
   try {
-    const response = await fetch(liveSampleUrl, { cache: 'no-store' });
+    const machine = encodeURIComponent(machineFilter.value);
+    const response = await fetch(`${liveSampleUrl}?machine=${machine}`, { cache: 'no-store' });
+    if (response.status === 401) {
+      window.location.replace("/login.html");
+      return;
+    }
     if (!response.ok) throw new Error(`Erro ao coletar leitura: ${response.status}`);
     const payload = await response.json();
-    const hasIncidentCount = Number.isInteger(payload.incidents_today) && payload.incidents_today >= 0;
+    const hasMachineStopsCount = Number.isInteger(payload.machine_stops_today) && payload.machine_stops_today >= 0;
     if (
       !Array.isArray(payload.samples) ||
       payload.samples.length === 0 ||
       !Number.isFinite(payload.total_samples) ||
-      (payload.incidents_today !== undefined && !hasIncidentCount) ||
+      (payload.machine_stops_today !== undefined && !hasMachineStopsCount) ||
       !payload.samples.every((sample) =>
         Number.isFinite(sample.sequence) &&
         Number.isFinite(sample.temperature) &&
@@ -255,73 +282,106 @@ async function pollLiveSample() {
       throw new Error('Resposta inválida recebida dos sensores.');
     }
 
-    connected = true;
-    updateLiveWindow(payload.samples, payload.total_samples, hasIncidentCount ? payload.incidents_today : null);
+    updateSystemStatus(true);
+    updateLiveWindow(payload.samples, payload.total_samples, hasMachineStopsCount ? payload.machine_stops_today : null);
   } catch (error) {
     console.error(error);
-    connected = false;
-    renderSystemStatus();
+    updateSystemStatus(false);
   } finally {
-    window.setTimeout(pollLiveSample, 10000);
+    livePollTimeout = window.setTimeout(pollLiveSample, 10000);
+  }
+}
+
+async function pollMinuteChart() {
+  try {
+    const machine = encodeURIComponent(machineFilter.value);
+    const response = await fetch(`${minuteSamplesUrl}?machine=${machine}`, { cache: 'no-store' });
+    if (!response.ok) {
+      throw new Error(`Erro ao consultar dados por minuto: ${response.status}`);
+    }
+
+    const payload = await response.json();
+    if (
+      !Array.isArray(payload.samples) ||
+      !payload.samples.every((sample) =>
+        typeof sample.timestamp === 'string' &&
+        Number.isFinite(sample.temperature) &&
+        Number.isFinite(sample.vibration)
+      )
+    ) {
+      throw new Error('Resposta inválida recebida para os gráficos dos últimos 10 minutos.');
+    }
+
+    if (payload.samples.length > 0) {
+      const minuteData = aggregateMinuteReadings(
+        payload.samples.map((sample) => sample.timestamp),
+        payload.samples.map((sample) => sample.temperature),
+        payload.samples.map((sample) => sample.vibration)
+      );
+
+      tempChart.data.labels = minuteData.labels;
+      tempChart.data.datasets[0].data = minuteData.temperatures;
+      vibChart.data.labels = minuteData.labels;
+      vibChart.data.datasets[0].data = minuteData.vibrations;
+      tempChart.update('none');
+      vibChart.update('none');
+    } else {
+      tempChart.data.labels = [];
+      tempChart.data.datasets[0].data = [];
+      vibChart.data.labels = [];
+      vibChart.data.datasets[0].data = [];
+      tempChart.update('none');
+      vibChart.update('none');
+    }
+  } catch (error) {
+    console.error(error);
+  } finally {
+    minutePollTimeout = window.setTimeout(pollMinuteChart, chartRefreshInterval);
   }
 }
 
 async function loadData() {
-  try {
-    const response = await fetch(dataUrl, { cache: 'no-store' });
-    if (!response.ok) throw new Error(`Erro ao carregar dados: ${response.status}`);
-    const payload = await response.json();
+  tempChart = new Chart(document.getElementById('temperatureChart'), buildChartConfig(
+    'line',
+    [],
+    [],
+    'Temperatura',
+    '#42dfd0',
+    true
+  ));
 
-    const tempLabels = payload.temperature.timestamps.slice(-maxChartSamples);
-    temperatureValues = payload.temperature.values.slice(-maxChartSamples);
-    const vibLabels = payload.vibration.timestamps.slice(-maxChartSamples);
-    vibrationValues = payload.vibration.values.slice(-maxChartSamples);
-    sampleCount = Math.max(payload.temperature.values.length, payload.vibration.values.length);
-    temperatureThreshold = payload.temperature.threshold;
-    vibrationThreshold = payload.vibration.threshold;
+  vibChart = new Chart(document.getElementById('vibrationChart'), buildChartConfig(
+    'line',
+    [],
+    [],
+    'Vibração',
+    '#82aaff',
+    false
+  ));
 
-    updateSummary(sampleCount);
-    updateKpis(temperatureValues, vibrationValues);
-
-    tempChart = new Chart(document.getElementById('temperatureChart'), buildChartConfig(
-      'line',
-      tempLabels,
-      temperatureValues,
-      'Temperatura',
-      '#42dfd0',
-      true
-    ));
-
-    vibChart = new Chart(document.getElementById('vibrationChart'), buildChartConfig(
-      'line',
-      vibLabels,
-      vibrationValues,
-      'Vibração',
-      '#82aaff',
-      false
-    ));
-
-    applyTheme(document.documentElement.dataset.theme);
-    window.addEventListener('resize', () => {
-      tempChart.resize();
-      vibChart.resize();
-    });
-    document.getElementById('acknowledgeAlert').addEventListener('click', () => {
-      alertPending = false;
-      document.getElementById('sensorAlert').close();
-      renderAlert();
-      renderSystemStatus();
-    });
-    document.getElementById('sensorAlert').addEventListener('cancel', (event) => {
-      event.preventDefault();
-    });
+  applyTheme(document.documentElement.dataset.theme);
+  window.addEventListener('resize', () => {
+    tempChart.resize();
+    vibChart.resize();
+  });
+  machineFilter.addEventListener('change', () => {
+    window.clearTimeout(livePollTimeout);
+    window.clearTimeout(minutePollTimeout);
+    temperatureValues = [];
+    vibrationValues = [];
+    tempChart.data.labels = [];
+    tempChart.data.datasets[0].data = [];
+    vibChart.data.labels = [];
+    vibChart.data.datasets[0].data = [];
+    tempChart.update('none');
+    vibChart.update('none');
+    pollMinuteChart();
     pollLiveSample();
-  } catch (error) {
-    console.error(error);
-    document.getElementById('systemStatus').classList.add('offline');
-    document.getElementById('statusText').textContent = 'Erro ao carregar dados';
-  }
+  });
+  pollMinuteChart();
+  pollLiveSample();
 }
 
 setupThemeToggle();
+startAlertCountPolling();
 loadData();
